@@ -338,7 +338,63 @@ pub struct LocalWanProvider {
     pub cfg: LocalWan,
 }
 
+const WAN_SCRIPT: &str = include_str!("../../../assets/wan21_flf2v.dgl");
+
+/// How the installed stable-diffusion.cpp takes a job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineStyle {
+    /// Current `sd-cli`: a DGL recipe script (`-M dgl --script job.dgl`).
+    Script,
+    /// Older `sd` builds: command-line flags (`-M vid_gen --init-img ... --end-img ...`).
+    Flags,
+}
+
+/// Work out which style an engine wants from its name and its `--help` text.
+pub fn engine_style(engine: &str) -> EngineStyle {
+    let name = Path::new(engine).file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if name.starts_with("sd-cli") {
+        return EngineStyle::Script;
+    }
+    let help = std::process::Command::new(engine)
+        .arg("--help")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+        .unwrap_or_default();
+    if help.contains("dgl") { EngineStyle::Script } else { EngineStyle::Flags }
+}
+
+fn dgl_string(s: &str) -> String {
+    s.replace('\\', "/").replace('"', "'").replace(['\n', '\r'], " ")
+}
+
 impl LocalWanProvider {
+    /// The job recipe for script-style engines, with every placeholder filled.
+    pub fn script_text(&self, start: &Path, end: &Path, out: &Path, prompt: &str, seed: u64, spec: &TargetSpec) -> String {
+        let c = self.cfg.resolved();
+        let (w, h) = self.gen_size(spec);
+        let p = |x: &Path| dgl_string(&x.to_string_lossy());
+        WAN_SCRIPT
+            .replace("{{MODEL}}", &dgl_string(&c.diffusion_model))
+            .replace("{{TEXT}}", &dgl_string(&c.text_encoder))
+            .replace("{{VAE}}", &dgl_string(&c.vae))
+            .replace("{{VISION}}", &dgl_string(&c.clip_vision))
+            .replace("{{FIRST}}", &p(start))
+            .replace("{{LAST}}", &p(end))
+            .replace("{{OUTPUT}}", &p(out))
+            .replace("{{PROMPT}}", &dgl_string(prompt))
+            .replace("{{NEGATIVE}}", &dgl_string(negative_prompt()))
+            .replace("{{SEED}}", &(seed % 2_147_483_647).to_string())
+            .replace("{{WIDTH}}", &w.to_string())
+            .replace("{{HEIGHT}}", &h.to_string())
+            .replace("{{FRAMES}}", &wan_frame_count(c.frames).to_string())
+            .replace("{{STEPS}}", &c.steps.to_string())
+            .replace("{{CFG}}", &format!("{:.2}", c.cfg_scale))
+            .replace("{{FLOW_SHIFT}}", &format!("{:.2}", c.flow_shift))
+            // Weights stay in system RAM and layers move to the GPU as needed.
+            .replace("{{PARAMS_BACKEND}}", "cpu")
+    }
+
     /// Native generation size closest to the target's aspect.
     pub fn gen_size(&self, spec: &TargetSpec) -> (u32, u32) {
         let (w, h) = (self.cfg.width.max(16), self.cfg.height.max(16));
@@ -346,7 +402,7 @@ impl LocalWanProvider {
         if spec.width >= spec.height { (long, short) } else { (short, long) }
     }
     pub fn command_args(&self, start: &Path, end: &Path, out: &Path, prompt: &str, seed: u64, spec: &TargetSpec) -> Vec<String> {
-        let c = &self.cfg;
+        let c = &self.cfg.resolved();
         let (w, h) = self.gen_size(spec);
         let mut a: Vec<String> = vec![
             "-M".into(), "vid_gen".into(),
@@ -395,9 +451,24 @@ impl VideoGenProvider for LocalWanProvider {
         sc_polish::fit(req.a_out, w, h).save(&start).map_err(|e| e.to_string())?;
         sc_polish::fit(req.b_in, w, h).save(&end).map_err(|e| e.to_string())?;
         let out = dir.join("bridge.avi");
-        let args = self.command_args(&start, &end, &out, &full_prompt(req), req.seed, req.spec);
+        // Generate the same span of time as the bridge (Wan runs at 16 fps), so its motion plays
+        // at real speed once resampled to the clip's frame rate.
+        let secs = req.frames as f64 * req.spec.fps.frame_secs();
+        let frames = wan_frame_count(((secs * 16.0).round() as u32).max(17));
+        let job_cfg = LocalWanProvider { cfg: LocalWan { frames, ..self.cfg.clone() } };
+        let engine = self.cfg.resolved().engine_path;
+        let args = match engine_style(&engine) {
+            EngineStyle::Script => {
+                let job = dir.join("job.dgl");
+                std::fs::write(&job, job_cfg.script_text(&start, &end, &out, &full_prompt(req), req.seed, req.spec)).map_err(|e| e.to_string())?;
+                let mut a = vec!["-M".to_string(), "dgl".into(), "--script".into(), job.to_string_lossy().to_string()];
+                a.extend(self.cfg.extra_args.split_whitespace().map(String::from));
+                a
+            }
+            EngineStyle::Flags => job_cfg.command_args(&start, &end, &out, &full_prompt(req), req.seed, req.spec),
+        };
         progress(0.05, "Loading Wan weights from disk (local, offline)");
-        let mut cmd = std::process::Command::new(self.cfg.engine_path.trim());
+        let mut cmd = std::process::Command::new(engine.trim());
         cmd.args(&args)
             .current_dir(&dir)
             .stdin(std::process::Stdio::null())
@@ -720,6 +791,18 @@ mod tests {
         assert!(args.contains(&"--vae-tiling".to_string()));
         assert!(!args.iter().any(|a| a.starts_with("http")));
         assert_eq!(p.gen_size(&spec), (832, 480));
+    }
+
+    #[test]
+    fn local_wan_recipe_is_complete() {
+        let p = LocalWanProvider { cfg: LocalWan { frames: 30, diffusion_model: "/m/wan.gguf".into(), ..Default::default() } };
+        let spec = TargetSpec { width: 1080, height: 1920, fps: Rational::new(30, 1), color: Default::default() };
+        let t = p.script_text(Path::new("/j/start.png"), Path::new("/j/end.png"), Path::new("/j/out.avi"), "a \"quoted\" idea", 7, &spec);
+        assert!(!t.contains("{{"), "unfilled placeholder");
+        assert!(t.contains("frames = 29") && t.contains("width = 480") && t.contains("height = 832"));
+        assert!(t.contains("model_path = \"/m/wan.gguf\""));
+        assert!(t.contains("'quoted'"));
+        assert!(!t.contains("http"));
     }
 
     #[test]

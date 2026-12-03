@@ -1,0 +1,79 @@
+# version: 0.0.0
+# SeamCraft job: Wan 2.1 First-Last-Frame-to-Video 14B, run fully offline by stable-diffusion.cpp.
+# Adapted from stable-diffusion.cpp's docs/dgl/wan/wan2-1-first-last-frame-14b.dgl (MIT licence).
+
+var {
+    model_path = "{{MODEL}}"
+    text_path = "{{TEXT}}"
+    vae_path = "{{VAE}}"
+    vision_path = "{{VISION}}"
+
+    first_frame_path = "{{FIRST}}"
+    last_frame_path = "{{LAST}}"
+    output_path = "{{OUTPUT}}"
+
+    prompt = "{{PROMPT}}"
+    negative_prompt = "{{NEGATIVE}}"
+
+    seed = {{SEED}}
+    rng_type = "cuda"
+    width = {{WIDTH}}
+    height = {{HEIGHT}}
+    frames = {{FRAMES}}
+    fps = 16
+
+    steps = {{STEPS}}
+    cfg_scale = {{CFG}}
+    method = "euler"
+    scheduler = "discrete"
+}
+
+fn fit_canvas(input, width, height, mode) {
+    shape = tensor::shape(input)
+    crop_width = math::min(shape[1], math::floor(shape[2] * width / height))
+    crop_height = math::min(shape[2], math::floor(shape[1] * height / width))
+    start = [math::floor((shape[1] - crop_width) / 2), math::floor((shape[2] - crop_height) / 2)]
+    cropped = tensor::crop(input, axes = [1, 2], start = start, size = [crop_width, crop_height])
+    return tensor::interpolate(cropped, size = [width, height], axes = [1, 2], mode = mode)
+}
+
+fn main() {
+    first_frame = image::load(first_frame_path)
+    last_frame = image::load(last_frame_path)
+
+    model = load_dit(model_path, family = "wan2", params_backend = "{{PARAMS_BACKEND}}")
+    text = load_text_encoder(text_path, family = "wan2", params_backend = "{{PARAMS_BACKEND}}", t5_path = text_path)
+    vae = load_vae(vae_path, family = "wan2", params_backend = "{{PARAMS_BACKEND}}")
+
+    rng = make_rng(rng_type, seed = seed)
+    base = tensor::zeros(latent_shape(vae, width = width, height = height, frames = frames))
+    first_frame_pixels = tensor::unsqueeze(image::to_f32(fit_canvas(first_frame, width, height, mode = "nearest"), channels = 3), axis = 2)
+    last_frame_pixels = tensor::unsqueeze(image::to_f32(fit_canvas(last_frame, width, height, mode = "nearest"), channels = 3), axis = 2)
+    condition_blank = tensor::full([width, height, frames, 3, 1], 0.5)
+    condition_first = tensor::replace_slice(condition_blank, first_frame_pixels, axis = 2, start = 0)
+    condition_pixels = tensor::replace_slice(condition_first, last_frame_pixels, axis = 2, start = frames - 1)
+    condition_latent = vae_to_dit_latents(vae, vae_encode(vae, condition_pixels, rng = rng))
+    condition_shape = tensor::shape(condition_latent)
+    mask_blank = tensor::zeros([condition_shape[0], condition_shape[1], condition_shape[2], 4, 1])
+    first_mask = tensor::index_fill(mask_blank, axis = 2, indices = [0], value = 1)
+    last_mask = tensor::index_fill(first_mask[:, :, :, 3:4], axis = 2, indices = [condition_shape[2] - 1], value = 1)
+    image_mask = tensor::replace_slice(first_mask, last_mask, axis = 3, start = 3)
+    video_concat = tensor::concat([image_mask, condition_latent], axis = 3)
+    vision = load_vision_encoder(vision_path, family = "wan2", params_backend = "{{PARAMS_BACKEND}}")
+    vision_first = encode_vision(vision, image::to_u8(first_frame_pixels[:, :, 0]))
+    vision_end = encode_vision(vision, image::to_u8(last_frame_pixels[:, :, 0]))
+    vision_condition = tensor::concat([vision_first, vision_end], axis = 1)
+    positive_text = encode_prompt(text, prompt, width = width, height = height)
+    negative_text = encode_prompt(text, negative_prompt, width = width, height = height)
+    positive = {crossattn = positive_text.crossattn, vector = vision_condition}
+    negative = {crossattn = negative_text.crossattn, vector = vision_condition}
+    pos = predictor(model, positive, concat = video_concat)
+    neg = predictor(model, negative, concat = video_concat)
+    guided = cfg(pos, neg, scale = cfg_scale)
+    sigmas = make_sigmas(guided, latent = base, steps = steps, scheduler = scheduler, flow_shift = {{FLOW_SHIFT}})
+    start = add_noise(guided, base, tensor::randn_like(base, rng = rng), sigma = sigmas[0])
+    latent = sample(start, sigmas, predict = guided, method = method, rng = rng)
+    output_frames = vae_decode(vae, dit_to_vae_latents(vae, latent))
+    video::save(output_path, {frames = output_frames, fps_num = fps, fps_den = 1}, audio = {})
+    return {video = {frames = output_frames, fps_num = fps, fps_den = 1}, latent = latent, audio = {}}
+}

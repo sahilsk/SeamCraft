@@ -380,6 +380,80 @@ pub fn retime(frames: &[RgbaImage], n: usize, curve: SpeedCurve) -> Vec<RgbaImag
         .collect()
 }
 
+/// Creator speed ramp for a generated clip of `len` frames squeezed into `n`: the ends play at
+/// real speed (one source frame per output frame, so motion hands off smoothly to the real
+/// footage) and the middle speeds up following `curve`'s shape. Returns, for each output frame,
+/// the fractional source frame to show.
+pub fn ramp_map(len: usize, n: usize, curve: SpeedCurve) -> Vec<f32> {
+    let n = n.max(2);
+    let last = (len.max(1) - 1) as f32;
+    if len <= 1 {
+        return vec![0.0; n];
+    }
+    // Real speed in normalised units: one source frame per output frame.
+    let v0 = ((n - 1) as f32 / last).clamp(0.0, 1.0);
+    let steps = 400;
+    let shape: Vec<f32> = (0..=steps).map(|k| curve.relative_speed(k as f32 / steps as f32).max(0.0)).collect();
+    let mean = shape.iter().sum::<f32>() / shape.len() as f32;
+    let v: Vec<f32> = shape.iter().map(|s| if mean > 1e-6 { v0 + (1.0 - v0) * s / mean } else { 1.0 }).collect();
+    let mut cum = vec![0.0f32; steps + 1];
+    for k in 1..=steps {
+        cum[k] = cum[k - 1] + (v[k] + v[k - 1]) * 0.5 / steps as f32;
+    }
+    let total = cum[steps].max(1e-6);
+    (0..n)
+        .map(|i| {
+            let t = i as f32 / (n - 1) as f32;
+            let x = t * steps as f32;
+            let k = (x.floor() as usize).min(steps - 1);
+            let f = x - k as f32;
+            let c = cum[k] + (cum[k + 1] - cum[k]) * f;
+            (c / total * last).clamp(0.0, last)
+        })
+        .collect()
+}
+
+/// Resample `frames` along a `ramp_map`.
+pub fn ramp_retime(frames: &[RgbaImage], n: usize, curve: SpeedCurve) -> Vec<RgbaImage> {
+    if frames.is_empty() {
+        return vec![];
+    }
+    ramp_map(frames.len(), n, curve)
+        .into_iter()
+        .map(|s| {
+            let i0 = s.floor() as usize;
+            let i1 = (i0 + 1).min(frames.len() - 1);
+            let f = s - i0 as f32;
+            if f < 0.02 || i0 == i1 {
+                frames[i0].clone()
+            } else if f > 0.98 {
+                frames[i1].clone()
+            } else {
+                blend(&frames[i0], &frames[i1], f)
+            }
+        })
+        .collect()
+}
+
+/// Weight of the real footage at progress t when a generated clip sits between two running
+/// clips: A's real frames fade out over the first `edge` of the bridge, B's fade in over the last.
+pub fn handoff_weights(t: f32, edge: f32) -> (f32, f32) {
+    (1.0 - smooth(0.0, edge, t), smooth(1.0 - edge, 1.0, t))
+}
+
+/// Mix real footage into a generated frame (see `handoff_weights`).
+pub fn handoff(gen: &RgbaImage, real_a: &RgbaImage, real_b: &RgbaImage, t: f32, edge: f32) -> RgbaImage {
+    let (wa, wb) = handoff_weights(t, edge);
+    if wa >= 0.999 {
+        return real_a.clone();
+    }
+    if wb >= 0.999 {
+        return real_b.clone();
+    }
+    let g = if wa > 0.001 { blend(gen, real_a, wa) } else { gen.clone() };
+    if wb > 0.001 { blend(&g, real_b, wb) } else { g }
+}
+
 /// Directional (shutter) blur of `len` pixels along `dir`.
 pub fn directional_blur(img: &RgbaImage, dir: (f32, f32), len: f32) -> RgbaImage {
     if len < 1.0 {
@@ -557,5 +631,21 @@ mod tests {
         assert_eq!(frames[0], a);
         assert_eq!(frames[9], b);
         assert_eq!(retime(&frames, 20, SpeedCurve::Snap).len(), 20);
+    }
+
+    #[test]
+    fn ramp_plays_real_speed_at_the_ends_and_never_freezes() {
+        // A 5 s generated clip squeezed into 2 s.
+        let m = ramp_map(121, 48, SpeedCurve::ExpoInCubicOut);
+        assert_eq!(m.len(), 48);
+        assert!(m[0].abs() < 1e-3 && (m[47] - 120.0).abs() < 1e-3);
+        for w in m.windows(2) {
+            let step = w[1] - w[0];
+            assert!(step > 0.6, "frame step {step} looks like a freeze");
+        }
+        let (wa, wb) = handoff_weights(0.0, 0.3);
+        assert_eq!((wa, wb), (1.0, 0.0));
+        let (wa, wb) = handoff_weights(1.0, 0.3);
+        assert_eq!((wa, wb), (0.0, 1.0));
     }
 }

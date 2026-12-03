@@ -184,6 +184,7 @@ pub fn run(cmd: Cmd) -> Result<(), String> {
             let mut g = GenSettings { seed, color_match: !no_color_match, ..Default::default() };
             g.provider = match provider.as_deref() {
                 Some(p) => ProviderKind::from_slug(p).ok_or_else(|| format!("Unknown provider {p}"))?,
+                None if cfg.provider == ProviderKind::OfflineFx && cfg.local_wan.check().is_ok() => ProviderKind::LocalWan,
                 None => cfg.provider,
             };
             match prompt {

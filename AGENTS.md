@@ -41,8 +41,11 @@ work runs), saves the picture and exits.
 ## Rules that must hold
 
 - **Never decode or re-encode whole source videos.** Only seek to the boundary windows.
-- **Exact boundaries:** bridge frame 0 is exactly `A_out`, the last frame exactly `B_in`. Every
-  procedural style and the polish step are tested for this; keep those tests passing.
+- **Continuous motion, no held frames:** the bridge overlaps the clips (`pipeline::span`): A keeps
+  playing to its out-point and B plays from its in-point, both at real speed. Bridge frame 0 is
+  exactly A's real frame at `span.a_start`, the last exactly B's at `span.b_end`. Never build a
+  bridge from two still frames, and never retime footage with an ease that starts or ends near zero
+  speed (`ramp_map` keeps the ends at real speed). Check edits with ffmpeg `freezedetect`.
 - **Exact timing and colour:** export at the target size, rational fps and colour tags.
 - **The UI never blocks:** heavy work runs on worker threads, reports progress through the message
   channel in `gui.rs`, and checks the cancel flag.

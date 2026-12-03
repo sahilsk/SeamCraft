@@ -229,12 +229,13 @@ impl Tools {
         Ok(Sink::Pipe { child, stdin: Some(stdin), w: spec.width, h: spec.height, frames: 0 })
     }
 
-    /// Crossfaded audio for the exported span: A's sound up to the out-point, B's from the
-    /// in-point, blended over the bridge. `handles` frames sit on each side.
+    /// Crossfaded audio for the exported span. The bridge overlaps A's frames from `a_start`
+    /// with B's frames from `b_in`; A's sound fades into B's over the bridge, and `handles`
+    /// frames of untouched sound sit on each side.
     pub fn audio_bridge(
         &self,
         a: &VideoInfo,
-        a_out: f64,
+        a_start: f64,
         b: &VideoInfo,
         b_in: f64,
         bridge_frames: usize,
@@ -249,15 +250,15 @@ impl Tools {
         let d = bridge_frames as f64 * fs;
         let len_a = (handles + bridge_frames) as f64 * fs;
         let total = (bridge_frames + 2 * handles) as f64 * fs;
-        let a_start = (a_out - handles as f64 * fs).max(0.0);
-        let b_start = (b_in - (bridge_frames as f64 - 1.0) * fs).max(0.0);
+        let a_seg = (a_start - handles as f64 * fs).max(0.0);
+        let b_start = b_in.max(0.0);
         let filter = format!(
             "[0:a]aresample=48000,aformat=channel_layouts=stereo[a0];[1:a]aresample=48000,aformat=channel_layouts=stereo[a1];\
              [a0][a1]acrossfade=d={d:.6}:c1=tri:c2=tri,apad=whole_dur={total:.6},atrim=0:{total:.6}[out]"
         );
         let status = Command::new(&self.ffmpeg)
             .args(["-y", "-hide_banner", "-loglevel", "error", "-nostdin"])
-            .arg("-ss").arg(format!("{a_start:.6}")).arg("-t").arg(format!("{len_a:.6}")).arg("-i").arg(&a.path)
+            .arg("-ss").arg(format!("{a_seg:.6}")).arg("-t").arg(format!("{len_a:.6}")).arg("-i").arg(&a.path)
             .arg("-ss").arg(format!("{b_start:.6}")).arg("-t").arg(format!("{len_a:.6}")).arg("-i").arg(&b.path)
             .args(["-filter_complex", &filter, "-map", "[out]", "-c:a", "pcm_s24le"])
             .arg(out)
@@ -267,6 +268,28 @@ impl Tools {
             return Err(format!("Audio bridge failed: {}", String::from_utf8_lossy(&status.stderr).trim()));
         }
         Ok(())
+    }
+
+    /// Stream `count` frames from `start` one at a time (for full-size bridges that shouldn't
+    /// sit in memory all at once).
+    pub fn reader(&self, path: &Path, start: f64, count: usize, w: u32, h: u32) -> Result<FrameReader, String> {
+        let mut child = Command::new(&self.ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
+            .arg("-ss")
+            .arg(format!("{:.6}", start.max(0.0)))
+            .arg("-i")
+            .arg(path)
+            .args(["-an", "-sn", "-vf", &Self::fit_filter(w, h)])
+            .arg("-frames:v")
+            .arg(count.to_string())
+            .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Couldn't run ffmpeg: {e}"))?;
+        let stdout = child.stdout.take().ok_or("no ffmpeg output")?;
+        Ok(FrameReader { child, stdout, w, h, last: None })
     }
 
     /// Decode every frame of a (short) generated video at w×h.
@@ -292,6 +315,37 @@ impl Tools {
         } else {
             Err(String::from_utf8_lossy(&status.stderr).to_string())
         }
+    }
+}
+
+/// Frames read one by one from ffmpeg. When the source runs out, the last frame repeats.
+pub struct FrameReader {
+    child: Child,
+    stdout: std::process::ChildStdout,
+    w: u32,
+    h: u32,
+    last: Option<RgbaImage>,
+}
+
+impl FrameReader {
+    /// The next frame, and whether it is a real one (false = source ended, last frame repeated).
+    pub fn next(&mut self) -> Option<(RgbaImage, bool)> {
+        let mut buf = vec![0u8; (self.w * self.h * 4) as usize];
+        match self.stdout.read_exact(&mut buf) {
+            Ok(()) => {
+                let img = RgbaImage::from_raw(self.w, self.h, buf)?;
+                self.last = Some(img.clone());
+                Some((img, true))
+            }
+            Err(_) => self.last.clone().map(|l| (l, false)),
+        }
+    }
+}
+
+impl Drop for FrameReader {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 

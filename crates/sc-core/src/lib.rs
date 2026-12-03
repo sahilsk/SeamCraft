@@ -605,19 +605,57 @@ pub fn wan_frame_count(n: u32) -> u32 {
     k.max(1) * 4 + 1
 }
 
+/// File names the setup script installs (and SeamCraft looks for when a path is left blank).
+pub const WAN_DIFFUSION_FILE: &str = "wan2.1-flf2v-14b-720p-Q4_K_M.gguf";
+pub const WAN_TEXT_FILE: &str = "umt5-xxl-encoder-Q8_0.gguf";
+pub const WAN_VISION_FILE: &str = "clip_vision_h.safetensors";
+pub const WAN_VAE_FILE: &str = "wan_2.1_vae.safetensors";
+
 impl LocalWan {
-    /// Every required file, with a plain reason for the first one that's missing.
+    /// Where `scripts/setup-local-wan.sh` installs the engine and models:
+    /// ~/Library/Application Support/SeamCraft (macOS), ~/.local/share/SeamCraft (Linux).
+    pub fn install_dir() -> PathBuf {
+        dirs::data_dir().unwrap_or_else(|| home().join(".local/share")).join("SeamCraft")
+    }
+
+    /// The settings with blank paths filled in from the standard install folder.
+    pub fn resolved(&self) -> LocalWan {
+        let root = Self::install_dir();
+        let pick = |set: &str, candidates: &[PathBuf]| -> String {
+            if !set.trim().is_empty() {
+                return set.trim().to_string();
+            }
+            candidates.iter().find(|p| p.is_file()).map(|p| p.to_string_lossy().to_string()).unwrap_or_default()
+        };
+        let exe = |n: &str| if cfg!(windows) { format!("{n}.exe") } else { n.to_string() };
+        let engine = root.join("engine");
+        let models = root.join("models");
+        let mut r = self.clone();
+        r.engine_path = pick(
+            &self.engine_path,
+            &[engine.join(exe("sd-cli")), engine.join("bin").join(exe("sd-cli")), engine.join(exe("sd")), engine.join("bin").join(exe("sd"))],
+        );
+        r.diffusion_model = pick(&self.diffusion_model, &[models.join(WAN_DIFFUSION_FILE)]);
+        r.text_encoder = pick(&self.text_encoder, &[models.join(WAN_TEXT_FILE)]);
+        r.clip_vision = pick(&self.clip_vision, &[models.join(WAN_VISION_FILE)]);
+        r.vae = pick(&self.vae, &[models.join(WAN_VAE_FILE)]);
+        r
+    }
+
+    /// Every required file (after filling blanks from the install folder), with a plain reason
+    /// for the first one that's missing.
     pub fn check(&self) -> Result<(), String> {
+        let r = self.resolved();
         let items = [
-            ("engine (stable-diffusion.cpp `sd`)", &self.engine_path),
-            ("diffusion model (.gguf)", &self.diffusion_model),
-            ("text encoder (UMT5)", &self.text_encoder),
-            ("CLIP vision encoder", &self.clip_vision),
-            ("Wan VAE", &self.vae),
+            ("engine (stable-diffusion.cpp sd-cli)", &r.engine_path),
+            ("diffusion model (.gguf)", &r.diffusion_model),
+            ("text encoder (UMT5)", &r.text_encoder),
+            ("CLIP vision encoder", &r.clip_vision),
+            ("Wan VAE", &r.vae),
         ];
         for (what, p) in items {
             if p.trim().is_empty() {
-                return Err(format!("Local Wan: set the {what} in Settings."));
+                return Err(format!("Local Wan: no {what} found. Run scripts/setup-local-wan.sh or set it in Settings."));
             }
             if !Path::new(p.trim()).is_file() {
                 return Err(format!("Local Wan: the {what} file isn't there: {p}"));

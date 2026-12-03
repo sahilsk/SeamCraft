@@ -235,7 +235,9 @@ impl SeamApp {
             Ok(t) => format!("Ready · {}", t.version.split(" Copyright").next().unwrap_or("ffmpeg")),
             Err(e) => e.clone(),
         };
-        let gen = GenSettings { provider: cfg.provider, ..Default::default() };
+        // Use the local Wan model whenever it's installed and nothing else was chosen.
+        let provider = if cfg.provider == ProviderKind::OfflineFx && cfg.local_wan.check().is_ok() { ProviderKind::LocalWan } else { cfg.provider };
+        let gen = GenSettings { provider, ..Default::default() };
         SeamApp {
             director: cfg.director,
             draft: cfg.clone(),
@@ -676,7 +678,15 @@ impl SeamApp {
             });
             ui.spacing_mut().slider_width = ui.available_width() - 8.0;
             ui.add(egui::Slider::new(&mut point, lo..=hi).show_value(false));
-            ui.label(RichText::new(if slot == Slot::A { "Scrub the last 10 seconds of A" } else { "Scrub the first 10 seconds of B" }).size(11.0).color(MUTED));
+            ui.label(
+                RichText::new(if slot == Slot::A {
+                    "Where A ends. A keeps playing right up to here, under the bridge."
+                } else {
+                    "Where B starts. B is already playing from here, under the bridge."
+                })
+                .size(11.0)
+                .color(MUTED),
+            );
             let c = self.clip(slot);
             if (point - c.point).abs() > 1e-9 {
                 c.point = point;
@@ -824,12 +834,13 @@ impl SeamApp {
                     });
                 });
                 curve_plot(ui, self.gen.curve);
+                ui.label(RichText::new("Both clips keep playing at real speed through the bridge; the ramp shapes how fast the transition moves.").size(11.5).color(MUTED));
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Length").size(12.0).color(MUTED));
                     ui.spacing_mut().slider_width = 150.0;
                     ui.add(egui::Slider::new(&mut self.gen.duration, 1.5..=3.5).step_by(0.1).suffix(" s"));
                     if let Some(s) = self.session() {
-                        ui.label(RichText::new(format!("{} frames", (self.gen.duration as f64 * s.spec.fps.as_f64()).round())).size(12.0).color(MUTED));
+                        ui.label(RichText::new(format!("{} frames", pipeline::span(&s, self.gen.duration).n)).size(12.0).color(MUTED));
                     }
                 });
                 ui.add_space(2.0);
@@ -906,11 +917,8 @@ impl SeamApp {
                 if ui.add_enabled(self.bridge.is_some() && !busy && !stale, big_button("Export bridge clip", TEAL, w)).clicked() {
                     self.run_export(ctx);
                 }
-                ui.label(
-                    RichText::new("Place Clip A up to its out-point and Clip B from its in-point, leaving the bridge's length between them; put the bridge on Track 2. With handles, overlap its ends onto the clips.")
-                        .size(11.5)
-                        .color(MUTED),
-                );
+                let n = self.bridge.as_ref().map(|b| b.n).or_else(|| self.session().map(|s| pipeline::span(&s, self.gen.duration).n)).unwrap_or(48);
+                ui.label(RichText::new(pipeline::placement(n, if self.handles { self.handle_count } else { 0 })).size(11.5).color(MUTED));
                 if let Some(files) = &self.last_export {
                     for f in files {
                         ui.label(RichText::new(format!("✓ {}", file_name(f))).size(12.0).color(TEAL));
@@ -1058,9 +1066,10 @@ impl SeamApp {
                 path_row(ui, "Save bridges to", &mut d.export_dir, true);
 
                 section(ui, "LOCAL WAN FLF2V — FULLY OFFLINE");
-                ui.label(RichText::new("Runs Wan 2.1/2.2 First-Last-Frame-to-Video on this computer through stable-diffusion.cpp (Metal on Mac, Vulkan/CUDA elsewhere). Weights are read only from these files; nothing is sent anywhere, and the engine is closed after each bridge so its memory is freed.").size(12.0).color(MUTED));
+                ui.label(RichText::new("Runs Wan 2.1 First-Last-Frame-to-Video on this computer through stable-diffusion.cpp (Metal on Mac, Vulkan/CUDA elsewhere). Weights are read only from these files; nothing is sent anywhere, and the engine is closed after each bridge so its memory is freed.").size(12.0).color(MUTED));
+                ui.label(RichText::new(format!("Leave a path blank to use the files scripts/setup-local-wan.sh installs in {}.", short_path(&LocalWan::install_dir().to_string_lossy()))).size(12.0).color(MUTED));
                 let w = &mut d.local_wan;
-                path_row(ui, "Engine (stable-diffusion.cpp `sd`)", &mut w.engine_path, false);
+                path_row(ui, "Engine (stable-diffusion.cpp sd-cli)", &mut w.engine_path, false);
                 path_row(ui, "Diffusion model (.gguf)", &mut w.diffusion_model, false);
                 path_row(ui, "Text encoder (UMT5)", &mut w.text_encoder, false);
                 path_row(ui, "CLIP vision encoder", &mut w.clip_vision, false);
@@ -1293,7 +1302,13 @@ fn provider_status(cfg: &Config, p: ProviderKind) -> (String, Color32) {
         ProviderKind::OfflineFx => ("Procedural transitions rendered right here — instant and private.".into(), TEAL),
         ProviderKind::LocalWan => match cfg.local_wan.check() {
             Ok(()) => (format!("🔒 Air-gapped: Wan runs on this computer ({}×{}, {} frames).", cfg.local_wan.width, cfg.local_wan.height, cfg.local_wan.frames), TEAL),
-            Err(e) => (format!("{e} (Settings)"), ORANGE),
+            Err(_) => (
+                format!(
+                    "Not installed on this computer yet. Run scripts/setup-local-wan.sh once (prebuilt engine + about 19 GB of models into {}), then pick this again. Until then the built-in FX are used.",
+                    short_path(&LocalWan::install_dir().to_string_lossy())
+                ),
+                ORANGE,
+            ),
         },
         k => {
             if k.secret_name().map(Secrets::has).unwrap_or(false) {

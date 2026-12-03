@@ -28,7 +28,7 @@ speed-ramping, never a generic crossfade. The source videos are never decoded or
    - Every option is structured JSON: `archetype`, `rationale`, `cinematography_prompt`,
      `speed_curve`, `recommended_duration_secs`, `camera_tags`, `variation`.
    - A **built-in offline director** applies the same playbook to the measurements with no network.
-5. **Bridge synthesis.** Frame 0 is locked to `A_out`, the last frame to `B_in`. Generators:
+5. **Bridge synthesis.** Both clips keep playing underneath (see §3). Generators:
    - **Built-in offline FX** (default, instant, private): procedural versions of every archetype.
    - **Local Wan 2.1/2.2 FLF2V — air-gapped**: stable-diffusion.cpp with quantised GGUF weights,
      UMT5 text encoder, CLIP-vision and the Wan VAE, all read from local paths only; Metal / Vulkan /
@@ -63,8 +63,20 @@ speed-ramping, never a generic crossfade. The source videos are never decoded or
   boundary frames and the prompt off the machine; offline modes are labelled as private.
 - Clear errors for missing ffmpeg, missing model files, refused keys, unreachable services.
 
-## 3. Placement in the NLE
+## 3. Continuous motion and placement in the NLE
 
-The bridge *inserts* new frames: put Clip A up to its out-point, leave the bridge's length, then
-Clip B from its in-point; put the bridge on Track 2 (with handles, overlap its ends onto the clips by
-the handle count). The sidecar repeats this.
+No frame is ever held still. The bridge is an **overlap**: during its N frames Clip A keeps playing
+at real speed up to its out-point while Clip B is already playing from its in-point.
+- Bridge frame 0 is exactly A's real frame N−1 frames before the out-point; the last frame is
+  exactly B's real frame N−1 frames after the in-point.
+- Offline FX transition between the two *moving* streams; the speed curve shapes the transition's
+  progress, never the footage's speed.
+- AI clips are anchored on those two real frames, speed-ramped so their ends play at real speed
+  (one source frame per output frame, never a near-zero ease) and fast through the middle, then the
+  real clips are blended in over the first and last ~28% so real motion hands off into and out of
+  the generated middle.
+- Placement: overlap the clips by N frames on Track 1 (A ends at its out-point, B starts at its
+  in-point, B's first N frames under A's last N) and put the bridge on Track 2 over the overlap.
+  The sidecar lists the exact timecodes each clip contributes.
+- Verified with ffmpeg `freezedetect` on full A → bridge → B edits (no frozen spans) and seam
+  PSNR ≈ 46–48 dB against the real frames.

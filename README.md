@@ -69,11 +69,26 @@ Options: `--a-out/--b-in` (seconds), `--style`, `--curve`, `--duration`, `--prov
 (`builtin`, `anthropic`, `openai`, `gemini`), `--format` (`prores`, `prores-hq`, `h264`, `h265`, `png`).
 Keys can also come from `SEAMCRAFT_<NAME>_KEY` (e.g. `SEAMCRAFT_KLING_KEY=ACCESS:SECRET`).
 
-## Local Wan FLF2V (air-gapped)
+## Local Wan FLF2V (air-gapped AI)
 
-Build stable-diffusion.cpp with Metal (macOS) or Vulkan/CUDA, download once:
-a Wan 2.1/2.2 FLF2V GGUF diffusion model, the UMT5-XXL text encoder, `clip_vision_h` and the Wan VAE.
-Point Settings → Local Wan at the `sd` program and those four files. SeamCraft passes the two cut frames,
-the Director's prompt, a valid 4n+1 frame count and VAE tiling, reads the result, speed-ramps and polishes
-it. No network is used, and the engine is closed after each bridge so its memory is released.
-The exact engine flags vary between stable-diffusion.cpp versions; use *Extra engine arguments* to adjust.
+One command sets it up (the official prebuilt stable-diffusion.cpp engine with Metal, plus about
+19 GB of models: Wan 2.1 FLF2V 14B Q4_K_M, UMT5-XXL Q8_0, CLIP-vision-H and the Wan VAE):
+
+```
+scripts/setup-local-wan.sh
+```
+
+It installs into `~/Library/Application Support/SeamCraft` (Linux: `~/.local/share/SeamCraft`), where
+SeamCraft finds it with no Settings; downloads resume if interrupted. From then on SeamCraft uses
+Wan by default. Each bridge: SeamCraft writes a job recipe (two real boundary frames, the Director's
+prompt, a 4n+1 frame count spanning the bridge's real duration), runs the engine with no network,
+speed-ramps and polishes the result, and blends the real clips back in at both ends. The engine
+exits after each bridge, so its memory is released. Older `sd` builds that take flags still work;
+use *Extra engine arguments* in Settings to adjust.
+
+## Smooth by design
+
+Both clips keep playing at real speed through the bridge: it overlaps A's last frames with B's first
+frames, so nothing is ever held still. Lay it out by overlapping the clips by the bridge length on
+Track 1 and putting the bridge on Track 2 over the overlap (the export's sidecar lists the exact
+timecodes). Full A → bridge → B edits are checked with ffmpeg `freezedetect`.
