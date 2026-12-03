@@ -241,8 +241,7 @@ impl SeamApp {
             Ok(t) => format!("Ready · {}", t.version.split(" Copyright").next().unwrap_or("ffmpeg")),
             Err(e) => e.clone(),
         };
-        // Use the local Wan model whenever it's installed and nothing else was chosen.
-        let provider = if cfg.provider == ProviderKind::OfflineFx && cfg.local_wan.check().is_ok() { ProviderKind::LocalWan } else { cfg.provider };
+        let provider = cfg.provider;
         let gen = GenSettings { provider, ..Default::default() };
         SeamApp {
             director: cfg.director,
@@ -474,7 +473,7 @@ impl SeamApp {
                 ui.label(RichText::new("Each AI bridge takes a few minutes on this computer. Your clips never leave it.").size(12.0).color(MUTED));
             } else {
                 ui.label(RichText::new("Use the Wan AI model").strong());
-                ui.label(RichText::new(format!("One-time setup: downloads the Wan engine and its models (about {:.0} GB) into {}. After that, no internet is needed.", (bytes as f64 / 1e9).max(0.1), short_path(&LocalWan::install_dir().to_string_lossy()))).size(12.0).color(MUTED));
+                ui.label(RichText::new(format!("One-time setup: downloads the Wan engine and its best-quality models (about {:.0} GB) into {}. After that, no internet is needed.", (bytes as f64 / 1e9).max(0.1), short_path(&LocalWan::install_dir().to_string_lossy()))).size(12.0).color(MUTED));
                 let w = ui.available_width();
                 let label = if installing { "Installing…" } else if partial { "Resume Wan install" } else { "Install Wan" };
                 if ui.add_enabled(!self.busy(), big_button(label, BLUE, w)).clicked() {
@@ -881,9 +880,16 @@ impl SeamApp {
                 ui.set_width(ui.available_width());
                                 ui.label(RichText::new("Generator").size(12.0).color(MUTED));
                 egui::ComboBox::from_id_salt("provider").width(ui.available_width() - 26.0).selected_text(self.gen.provider.label()).show_ui(ui, |ui| {
-                    for p in ProviderKind::ALL {
-                        ui.selectable_value(&mut self.gen.provider, p, p.label());
-                    }
+                    ui.selectable_value(&mut self.gen.provider, ProviderKind::LocalWan, ProviderKind::LocalWan.label());
+                    ui.selectable_value(&mut self.gen.provider, ProviderKind::OfflineFx, ProviderKind::OfflineFx.label());
+                    ui.separator();
+                    egui::CollapsingHeader::new(RichText::new("Other generators (cloud, need a key)").size(12.5).color(MUTED))
+                        .default_open(self.gen.provider.is_cloud())
+                        .show(ui, |ui| {
+                            for p in ProviderKind::ALL.into_iter().filter(|p| p.is_cloud()) {
+                                ui.selectable_value(&mut self.gen.provider, p, p.label());
+                            }
+                        });
                 });
                 if self.gen.provider == ProviderKind::LocalWan {
                     self.wan_card(ui, ctx);
@@ -1191,11 +1197,12 @@ impl SeamApp {
                 for (kind, ep) in [(DirectorKind::Anthropic, &mut d.anthropic), (DirectorKind::OpenAi, &mut d.openai), (DirectorKind::Gemini, &mut d.gemini)] {
                     endpoint_rows(ui, kind.label(), ep, kind.secret_name().unwrap(), &mut self.keys, "");
                 }
-                section(ui, "CLOUD VIDEO GENERATORS");
+                egui::CollapsingHeader::new(RichText::new("OTHER GENERATORS (CLOUD VIDEO SERVICES)").size(11.5).color(MUTED).strong()).default_open(false).show(ui, |ui| {
                 for (kind, ep) in [(ProviderKind::Kling, &mut d.kling), (ProviderKind::Luma, &mut d.luma), (ProviderKind::Runway, &mut d.runway), (ProviderKind::Veo, &mut d.veo), (ProviderKind::GenericRest, &mut d.rest)] {
                     let hint = if kind == ProviderKind::Kling { "ACCESS_KEY:SECRET_KEY" } else { "" };
                     endpoint_rows(ui, kind.label(), ep, kind.secret_name().unwrap(), &mut self.keys, hint);
                 }
+                });
                 ui.label(RichText::new(format!("Settings: {} · keys go to the system keychain.", short_path(&Config::path().to_string_lossy()))).size(11.5).color(MUTED));
             });
             ui.separator();
@@ -1384,7 +1391,7 @@ fn provider_status(cfg: &Config, p: ProviderKind) -> (String, Color32) {
             Ok(()) => (format!("🔒 Air-gapped: Wan runs on this computer ({}×{}, {} frames).", cfg.local_wan.width, cfg.local_wan.height, cfg.local_wan.frames), TEAL),
             Err(_) => (
                 format!(
-                    "Not installed on this computer yet. Run scripts/setup-local-wan.sh once (prebuilt engine + about 19 GB of models into {}), then pick this again. Until then the built-in FX are used.",
+                    "Not installed on this computer yet. Press Install Wan (prebuilt engine + about 26 GB of models into {}). Until then the built-in FX are used.",
                     short_path(&LocalWan::install_dir().to_string_lossy())
                 ),
                 ORANGE,

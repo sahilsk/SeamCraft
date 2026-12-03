@@ -73,7 +73,7 @@ Keys can also come from `SEAMCRAFT_<NAME>_KEY` (e.g. `SEAMCRAFT_KLING_KEY=ACCESS
 
 1. Open SeamCraft. In **Transition → Generator**, choose **Local Wan FLF2V**.
 2. Press **Install Wan** (one time). It downloads the prebuilt stable-diffusion.cpp engine and about
-   19 GB of models (Wan 2.1 FLF2V 14B Q4_K_M, UMT5-XXL Q8_0, CLIP-vision-H, Wan VAE) into
+   26 GB of models (Wan 2.1 FLF2V 14B Q8_0, UMT5-XXL Q8_0, CLIP-vision-H, Wan VAE) into
    `~/Library/Application Support/SeamCraft` (Linux: `~/.local/share/SeamCraft`). You can pause and
    resume it. Prefer the Terminal? `seamcraft setup-wan` does the same (`--engine-only` for just the
    stable-diffusion.cpp engine, `--models-only`, `--status`); `scripts/setup-local-wan.sh` works too.

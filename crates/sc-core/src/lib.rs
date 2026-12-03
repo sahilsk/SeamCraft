@@ -630,16 +630,18 @@ pub struct WanDownload {
     pub bytes: u64,
 }
 
-/// The four model files (about 19 GB), from their public Hugging Face repositories.
+/// The four model files (about 26 GB), from their public Hugging Face repositories.
 pub const WAN_DOWNLOADS: [WanDownload; 4] = [
-    WanDownload { label: "Wan 2.1 FLF2V 14B (Q4_K_M)", url: "https://huggingface.co/city96/Wan2.1-FLF2V-14B-720P-gguf/resolve/main/wan2.1-flf2v-14b-720p-Q4_K_M.gguf", file: WAN_DIFFUSION_FILE, bytes: 11_340_000_000 },
+    WanDownload { label: "Wan 2.1 FLF2V 14B (Q8_0, best quality)", url: "https://huggingface.co/city96/Wan2.1-FLF2V-14B-720P-gguf/resolve/main/wan2.1-flf2v-14b-720p-Q8_0.gguf", file: WAN_DIFFUSION_FILE, bytes: 18_150_000_000 },
     WanDownload { label: "UMT5-XXL text encoder (Q8_0)", url: "https://huggingface.co/city96/umt5-xxl-encoder-gguf/resolve/main/umt5-xxl-encoder-Q8_0.gguf", file: WAN_TEXT_FILE, bytes: 6_040_000_000 },
     WanDownload { label: "CLIP vision H", url: "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/clip_vision/clip_vision_h.safetensors", file: WAN_VISION_FILE, bytes: 1_264_219_396 },
     WanDownload { label: "Wan 2.1 VAE", url: "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors", file: WAN_VAE_FILE, bytes: 253_815_318 },
 ];
 
 /// File names the setup script installs (and SeamCraft looks for when a path is left blank).
-pub const WAN_DIFFUSION_FILE: &str = "wan2.1-flf2v-14b-720p-Q4_K_M.gguf";
+pub const WAN_DIFFUSION_FILE: &str = "wan2.1-flf2v-14b-720p-Q8_0.gguf";
+/// Smaller variants that are also accepted if already downloaded.
+pub const WAN_DIFFUSION_ALTERNATIVES: [&str; 3] = ["wan2.1-flf2v-14b-720p-Q6_K.gguf", "wan2.1-flf2v-14b-720p-Q5_K_M.gguf", "wan2.1-flf2v-14b-720p-Q4_K_M.gguf"];
 pub const WAN_TEXT_FILE: &str = "umt5-xxl-encoder-Q8_0.gguf";
 pub const WAN_VISION_FILE: &str = "clip_vision_h.safetensors";
 pub const WAN_VAE_FILE: &str = "wan_2.1_vae.safetensors";
@@ -669,7 +671,9 @@ impl LocalWan {
         candidates.extend(find_file(&engine, &exe("sd-cli"), 4));
         candidates.extend([engine.join(exe("sd")), engine.join("bin").join(exe("sd"))]);
         r.engine_path = pick(&self.engine_path, &candidates);
-        r.diffusion_model = pick(&self.diffusion_model, &[models.join(WAN_DIFFUSION_FILE)]);
+        let mut diff = vec![models.join(WAN_DIFFUSION_FILE)];
+        diff.extend(WAN_DIFFUSION_ALTERNATIVES.iter().map(|f| models.join(f)));
+        r.diffusion_model = pick(&self.diffusion_model, &diff);
         r.text_encoder = pick(&self.text_encoder, &[models.join(WAN_TEXT_FILE)]);
         r.clip_vision = pick(&self.clip_vision, &[models.join(WAN_VISION_FILE)]);
         r.vae = pick(&self.vae, &[models.join(WAN_VAE_FILE)]);
@@ -710,6 +714,10 @@ impl LocalWan {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// Bumped when defaults change so older settings files can be upgraded once.
+    /// (A file without it is from before versioning: 0.)
+    #[serde(default = "settings_version_unset")]
+    pub settings_version: u32,
     pub ffmpeg_path: String,
     pub export_dir: String,
     pub director: DirectorKind,
@@ -728,10 +736,12 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            settings_version: Self::VERSION,
             ffmpeg_path: String::new(),
             export_dir: default_export_dir().to_string_lossy().to_string(),
             director: DirectorKind::Builtin,
-            provider: ProviderKind::OfflineFx,
+            // The person's choice: Wan, offline, is the generator (built-in FX until it's installed).
+            provider: ProviderKind::LocalWan,
             openai: Endpoint::new("https://api.openai.com/v1", "gpt-4o"),
             anthropic: Endpoint::new("https://api.anthropic.com/v1", "claude-sonnet-5-5"),
             gemini: Endpoint::new("https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash"),
@@ -743,6 +753,10 @@ impl Default for Config {
             local_wan: LocalWan::default(),
         }
     }
+}
+
+fn settings_version_unset() -> u32 {
+    0
 }
 
 pub fn home() -> PathBuf {
@@ -762,11 +776,21 @@ impl Config {
     pub fn path() -> PathBuf {
         home().join(".config").join("seamcraft").join("config.toml")
     }
+    pub const VERSION: u32 = 2;
+
     pub fn load() -> Config {
-        std::fs::read_to_string(Self::path())
-            .ok()
-            .and_then(|s| toml::from_str(&s).ok())
-            .unwrap_or_default()
+        let Some(mut c) = std::fs::read_to_string(Self::path()).ok().and_then(|s| toml::from_str::<Config>(&s).ok()) else {
+            return Config::default();
+        };
+        if c.settings_version < 2 {
+            // Version 2: Wan (offline) became the default generator.
+            if c.provider == ProviderKind::OfflineFx {
+                c.provider = ProviderKind::LocalWan;
+            }
+            c.settings_version = Self::VERSION;
+            let _ = c.save();
+        }
+        c
     }
     pub fn save(&self) -> Result<PathBuf, String> {
         let p = Self::path();

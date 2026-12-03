@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Set up SeamCraft's fully offline Wan 2.1 First-Last-Frame-to-Video engine.
 #
-#   scripts/setup-local-wan.sh            # engine + models (about 19 GB)
+#   scripts/setup-local-wan.sh            # engine + models (about 26 GB)
 #   scripts/setup-local-wan.sh --engine   # engine only
 #   scripts/setup-local-wan.sh --models   # models only
 #
@@ -51,9 +51,9 @@ if [[ $WANT_ENGINE == 1 ]]; then
 fi
 
 if [[ $WANT_MODELS == 1 ]]; then
-  echo "Models (about 19 GB)"
+  echo "Models (about 26 GB)"
   HF=https://huggingface.co
-  fetch "$HF/city96/Wan2.1-FLF2V-14B-720P-gguf/resolve/main/wan2.1-flf2v-14b-720p-Q4_K_M.gguf" "$MODELS/wan2.1-flf2v-14b-720p-Q4_K_M.gguf"   # 11.3 GB
+  fetch "$HF/city96/Wan2.1-FLF2V-14B-720P-gguf/resolve/main/wan2.1-flf2v-14b-720p-Q8_0.gguf" "$MODELS/wan2.1-flf2v-14b-720p-Q8_0.gguf"   # 18.2 GB (best quality)
   fetch "$HF/city96/umt5-xxl-encoder-gguf/resolve/main/umt5-xxl-encoder-Q8_0.gguf"               "$MODELS/umt5-xxl-encoder-Q8_0.gguf"          # 6.0 GB
   fetch "$HF/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/clip_vision/clip_vision_h.safetensors" "$MODELS/clip_vision_h.safetensors"  # 1.3 GB
   fetch "$HF/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors"           "$MODELS/wan_2.1_vae.safetensors"    # 0.25 GB
