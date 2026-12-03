@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 mod playbook;
+pub mod wan_setup;
 pub use playbook::{BuiltinDirector, PLAYBOOK};
 
 // ---------------------------------------------------------------------------------------------

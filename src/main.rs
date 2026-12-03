@@ -21,6 +21,9 @@ struct Args {
     /// Open the window with this incoming clip loaded.
     #[arg(long)]
     b: Option<PathBuf>,
+    /// Open the window with this generator chosen (fx, local-wan, kling, luma, runway, veo, rest).
+    #[arg(long)]
+    generator: Option<String>,
     /// With clips given: run the Director Brain as soon as they load.
     #[arg(long)]
     direct: bool,
@@ -40,6 +43,6 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        None => gui::run(args.screenshot, args.a, args.b, args.direct, args.generate),
+        None => gui::run(args.screenshot, args.a, args.b, args.direct, args.generate, args.generator.as_deref().and_then(sc_core::ProviderKind::from_slug)),
     }
 }

@@ -43,6 +43,7 @@ enum Msg {
     Concepts(Result<Vec<TransitionConcept>, String>),
     Generated(Result<(Bridge, Preview), String>),
     Exported(Result<Vec<PathBuf>, String>),
+    WanInstalled(Result<PathBuf, String>),
 }
 
 #[derive(Default)]
@@ -121,6 +122,8 @@ pub struct SeamApp {
     /// Scripted run (`--direct`, `--generate`): plan and/or generate as soon as both clips load.
     auto_direct: bool,
     auto_generate: bool,
+    /// Cached Local Wan install state: (checked at, ready, bytes still to download, partly downloaded).
+    wan: (f64, bool, u64, bool),
 }
 
 fn color_image(img: &RgbaImage) -> ColorImage {
@@ -155,7 +158,7 @@ fn icon_data() -> egui::IconData {
     egui::IconData { rgba: canvas.into_raw(), width: size, height: size }
 }
 
-pub fn run(screenshot: Option<PathBuf>, open_a: Option<PathBuf>, open_b: Option<PathBuf>, direct: bool, generate: bool) {
+pub fn run(screenshot: Option<PathBuf>, open_a: Option<PathBuf>, open_b: Option<PathBuf>, direct: bool, generate: bool, generator: Option<ProviderKind>) {
     let mut vp = egui::ViewportBuilder::default()
         .with_title("SeamCraft")
         .with_app_id("seamcraft")
@@ -185,6 +188,9 @@ pub fn run(screenshot: Option<PathBuf>, open_a: Option<PathBuf>, open_b: Option<
         app.pending.extend(open_b.map(|p| (Slot::B, p)));
         app.auto_direct = direct || generate;
         app.auto_generate = generate;
+        if let Some(g) = generator {
+            app.gen.provider = g;
+        }
         Ok(Box::new(app))
     })) {
         eprintln!("SeamCraft couldn't open its window: {e}");
@@ -276,6 +282,7 @@ impl SeamApp {
             pending: Vec::new(),
             auto_direct: false,
             auto_generate: false,
+            wan: (-10.0, false, 0, false),
         }
     }
 
@@ -440,6 +447,57 @@ impl SeamApp {
         });
     }
 
+    fn refresh_wan(&mut self, now: f64) {
+        if now - self.wan.0 > 2.0 {
+            let st = sc_ai::wan_setup::status(&self.cfg.local_wan);
+            self.wan = (now, st.ready(), st.bytes_to_download, st.partial);
+        }
+    }
+
+    fn run_wan_install(&mut self, ctx: &egui::Context) {
+        let cfg = self.cfg.local_wan.clone();
+        self.start_job("Installing Wan", ctx, move |tx, progress, cancel| {
+            let _ = tx.send(Msg::WanInstalled(sc_ai::wan_setup::install(&cfg, progress, cancel)));
+        });
+    }
+
+    /// The "use it with Wan" card: install state, one-click install, and the steps.
+    fn wan_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let now = ui.input(|i| i.time);
+        self.refresh_wan(now);
+        let (_, ready, bytes, partial) = self.wan;
+        let installing = self.job.as_ref().map(|j| j.label == "Installing Wan").unwrap_or(false);
+        egui::Frame::new().fill(Color32::from_rgb(30, 36, 37)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).stroke(Stroke::new(1.0_f32, if ready { TEAL } else { ORANGE })).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if ready {
+                ui.label(RichText::new("✔ Wan is installed and runs fully offline").strong().color(TEAL));
+                ui.label(RichText::new("Each AI bridge takes a few minutes on this computer. Your clips never leave it.").size(12.0).color(MUTED));
+            } else {
+                ui.label(RichText::new("Use the Wan AI model").strong());
+                ui.label(RichText::new(format!("One-time setup: downloads the Wan engine and its models (about {:.0} GB) into {}. After that, no internet is needed.", (bytes as f64 / 1e9).max(0.1), short_path(&LocalWan::install_dir().to_string_lossy()))).size(12.0).color(MUTED));
+                let w = ui.available_width();
+                let label = if installing { "Installing…" } else if partial { "Resume Wan install" } else { "Install Wan" };
+                if ui.add_enabled(!self.busy(), big_button(label, BLUE, w)).clicked() {
+                    self.run_wan_install(ctx);
+                }
+            }
+            ui.add_space(2.0);
+            for (i, step) in [
+                "Install Wan (once).",
+                "Load Clip A and Clip B on the left.",
+                "Type your idea or press Auto for suggestions.",
+                "Keep Generator on \"Local Wan\" and press Generate bridge.",
+                "Watch the loop preview, then Export.",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let done = i == 0 && ready;
+                ui.label(RichText::new(format!("{} {}", if done { "✔".to_string() } else { format!("{}.", i + 1) }, step)).size(12.0).color(if done { TEAL } else { TEXT }));
+            }
+        });
+    }
+
     fn handle_messages(&mut self, ctx: &egui::Context) {
         while let Ok(m) = self.rx.try_recv() {
             match m {
@@ -504,6 +562,17 @@ impl SeamApp {
                                 self.preview = Some(pv);
                                 self.compare = false;
                             }
+                        }
+                        Err(e) => self.status = e,
+                    }
+                }
+                Msg::WanInstalled(r) => {
+                    self.job = None;
+                    self.wan.0 = -10.0;
+                    match r {
+                        Ok(dir) => {
+                            self.gen.provider = ProviderKind::LocalWan;
+                            self.status = format!("Wan is installed in {}. It now runs offline for every AI bridge.", short_path(&dir.to_string_lossy()));
                         }
                         Err(e) => self.status = e,
                     }
@@ -810,6 +879,24 @@ impl SeamApp {
             section(ui, "TRANSITION");
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                                ui.label(RichText::new("Generator").size(12.0).color(MUTED));
+                egui::ComboBox::from_id_salt("provider").width(ui.available_width() - 26.0).selected_text(self.gen.provider.label()).show_ui(ui, |ui| {
+                    for p in ProviderKind::ALL {
+                        ui.selectable_value(&mut self.gen.provider, p, p.label());
+                    }
+                });
+                if self.gen.provider == ProviderKind::LocalWan {
+                    self.wan_card(ui, ctx);
+                } else {
+                    let (note, col) = provider_status(&self.cfg, self.gen.provider);
+                    ui.label(RichText::new(note).size(12.0).color(col));
+                    if self.gen.provider == ProviderKind::OfflineFx {
+                        if ui.link(RichText::new("Want AI-generated transitions? Use the Wan model").size(12.0)).clicked() {
+                            self.gen.provider = ProviderKind::LocalWan;
+                        }
+                    }
+                }
+                ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     for s in Style::ALL {
                         let sel = self.gen.style == s;
@@ -843,15 +930,6 @@ impl SeamApp {
                         ui.label(RichText::new(format!("{} frames", pipeline::span(&s, self.gen.duration).n)).size(12.0).color(MUTED));
                     }
                 });
-                ui.add_space(2.0);
-                ui.label(RichText::new("Generator").size(12.0).color(MUTED));
-                egui::ComboBox::from_id_salt("provider").width(ui.available_width() - 26.0).selected_text(self.gen.provider.label()).show_ui(ui, |ui| {
-                    for p in ProviderKind::ALL {
-                        ui.selectable_value(&mut self.gen.provider, p, p.label());
-                    }
-                });
-                let (note, col) = provider_status(&self.cfg, self.gen.provider);
-                ui.label(RichText::new(note).size(12.0).color(col));
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.gen.color_match, "Colour match");
                     ui.checkbox(&mut self.gen.grain_match, "Grain match");
@@ -868,7 +946,8 @@ impl SeamApp {
                 });
                 ui.add_space(4.0);
                 let w = ui.available_width();
-                if ui.add_enabled(ready && !busy, big_button("Generate bridge", ORANGE, w)).clicked() {
+                let wan_missing = self.gen.provider == ProviderKind::LocalWan && !self.wan.1;
+                if ui.add_enabled(ready && !busy && !wan_missing, big_button("Generate bridge", ORANGE, w)).on_disabled_hover_text(if wan_missing { "Install Wan first (just above)." } else { "Load both clips first." }).clicked() {
                     self.run_generate(ctx);
                 }
             });
@@ -879,7 +958,8 @@ impl SeamApp {
                     ui.set_width(ui.available_width());
                     ui.label(RichText::new(&j.label).strong());
                     ui.add(egui::ProgressBar::new(j.progress.clamp(0.0, 1.0)).text(RichText::new(&j.msg).size(12.0)).fill(BLUE));
-                    if ui.button("Cancel").clicked() {
+                    let stop = if j.label == "Installing Wan" { "Pause (resume any time)" } else { "Cancel" };
+                    if ui.button(stop).clicked() {
                         j.cancel.store(true, Ordering::Relaxed);
                     }
                 });
@@ -921,7 +1001,7 @@ impl SeamApp {
                 ui.label(RichText::new(pipeline::placement(n, if self.handles { self.handle_count } else { 0 })).size(11.5).color(MUTED));
                 if let Some(files) = &self.last_export {
                     for f in files {
-                        ui.label(RichText::new(format!("✓ {}", file_name(f))).size(12.0).color(TEAL));
+                        ui.label(RichText::new(format!("✔ {}", file_name(f))).size(12.0).color(TEAL));
                     }
                     if let Some(f) = files.first() {
                         if ui.small_button("Show in folder").clicked() {
@@ -1103,8 +1183,8 @@ impl SeamApp {
                     ui.add(egui::TextEdit::singleline(&mut w.extra_args).desired_width(f32::INFINITY));
                 });
                 match w.check() {
-                    Ok(()) => ui.label(RichText::new("✓ All model files found").color(TEAL).size(12.0)),
-                    Err(e) => ui.label(RichText::new(e).color(MUTED).size(12.0)),
+                    Ok(()) => ui.label(RichText::new("✔ All model files found").color(TEAL).size(12.0)),
+                    Err(_) => ui.label(RichText::new("Not installed yet: pick \"Local Wan\" as the Generator and press Install Wan.").color(MUTED).size(12.0)),
                 };
 
                 section(ui, "DIRECTOR BRAIN (VISION MODELS)");

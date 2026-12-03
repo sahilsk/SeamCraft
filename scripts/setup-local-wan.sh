@@ -45,8 +45,8 @@ if [[ $WANT_ENGINE == 1 ]]; then
   [[ -n "$CLI" ]] || { echo "The engine archive had no sd-cli program."; exit 1; }
   chmod +x "$CLI"
   [[ "$(uname -s)" == Darwin ]] && xattr -dr com.apple.quarantine "$ENGINE" 2>/dev/null || true
-  # SeamCraft looks for engine/sd-cli or engine/bin/sd-cli.
-  if [[ "$CLI" != "$ENGINE/sd-cli" && "$CLI" != "$ENGINE/bin/sd-cli" ]]; then ln -sf "$CLI" "$ENGINE/sd-cli"; fi
+  # SeamCraft finds sd-cli anywhere a few folders under engine/.
+
   echo "  ✓ $CLI"
 fi
 

@@ -605,6 +605,39 @@ pub fn wan_frame_count(n: u32) -> u32 {
     k.max(1) * 4 + 1
 }
 
+/// Files called `name` under `dir`, at most `depth` folders down (no links followed).
+pub fn find_file(dir: &Path, name: &str, depth: usize) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else { return out };
+    for e in entries.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        let p = e.path();
+        if ft.is_file() && e.file_name().to_string_lossy() == name {
+            out.push(p);
+        } else if ft.is_dir() && depth > 0 {
+            out.extend(find_file(&p, name, depth - 1));
+        }
+    }
+    out
+}
+
+/// One file of the local Wan install.
+#[derive(Clone, Debug)]
+pub struct WanDownload {
+    pub label: &'static str,
+    pub url: &'static str,
+    pub file: &'static str,
+    pub bytes: u64,
+}
+
+/// The four model files (about 19 GB), from their public Hugging Face repositories.
+pub const WAN_DOWNLOADS: [WanDownload; 4] = [
+    WanDownload { label: "Wan 2.1 FLF2V 14B (Q4_K_M)", url: "https://huggingface.co/city96/Wan2.1-FLF2V-14B-720P-gguf/resolve/main/wan2.1-flf2v-14b-720p-Q4_K_M.gguf", file: WAN_DIFFUSION_FILE, bytes: 11_340_000_000 },
+    WanDownload { label: "UMT5-XXL text encoder (Q8_0)", url: "https://huggingface.co/city96/umt5-xxl-encoder-gguf/resolve/main/umt5-xxl-encoder-Q8_0.gguf", file: WAN_TEXT_FILE, bytes: 6_040_000_000 },
+    WanDownload { label: "CLIP vision H", url: "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/clip_vision/clip_vision_h.safetensors", file: WAN_VISION_FILE, bytes: 1_264_219_396 },
+    WanDownload { label: "Wan 2.1 VAE", url: "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors", file: WAN_VAE_FILE, bytes: 253_815_318 },
+];
+
 /// File names the setup script installs (and SeamCraft looks for when a path is left blank).
 pub const WAN_DIFFUSION_FILE: &str = "wan2.1-flf2v-14b-720p-Q4_K_M.gguf";
 pub const WAN_TEXT_FILE: &str = "umt5-xxl-encoder-Q8_0.gguf";
@@ -631,10 +664,11 @@ impl LocalWan {
         let engine = root.join("engine");
         let models = root.join("models");
         let mut r = self.clone();
-        r.engine_path = pick(
-            &self.engine_path,
-            &[engine.join(exe("sd-cli")), engine.join("bin").join(exe("sd-cli")), engine.join(exe("sd")), engine.join("bin").join(exe("sd"))],
-        );
+        let mut candidates = vec![engine.join(exe("sd-cli")), engine.join("bin").join(exe("sd-cli"))];
+        // Prebuilt archives unpack into a folder of their own: look a few levels down.
+        candidates.extend(find_file(&engine, &exe("sd-cli"), 4));
+        candidates.extend([engine.join(exe("sd")), engine.join("bin").join(exe("sd"))]);
+        r.engine_path = pick(&self.engine_path, &candidates);
         r.diffusion_model = pick(&self.diffusion_model, &[models.join(WAN_DIFFUSION_FILE)]);
         r.text_encoder = pick(&self.text_encoder, &[models.join(WAN_TEXT_FILE)]);
         r.clip_vision = pick(&self.clip_vision, &[models.join(WAN_VISION_FILE)]);

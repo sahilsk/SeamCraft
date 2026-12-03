@@ -69,22 +69,25 @@ Options: `--a-out/--b-in` (seconds), `--style`, `--curve`, `--duration`, `--prov
 (`builtin`, `anthropic`, `openai`, `gemini`), `--format` (`prores`, `prores-hq`, `h264`, `h265`, `png`).
 Keys can also come from `SEAMCRAFT_<NAME>_KEY` (e.g. `SEAMCRAFT_KLING_KEY=ACCESS:SECRET`).
 
-## Local Wan FLF2V (air-gapped AI)
+## Using it with the Wan AI model
 
-One command sets it up (the official prebuilt stable-diffusion.cpp engine with Metal, plus about
-19 GB of models: Wan 2.1 FLF2V 14B Q4_K_M, UMT5-XXL Q8_0, CLIP-vision-H and the Wan VAE):
+1. Open SeamCraft. In **Transition → Generator**, choose **Local Wan FLF2V**.
+2. Press **Install Wan** (one time). It downloads the prebuilt stable-diffusion.cpp engine and about
+   19 GB of models (Wan 2.1 FLF2V 14B Q4_K_M, UMT5-XXL Q8_0, CLIP-vision-H, Wan VAE) into
+   `~/Library/Application Support/SeamCraft` (Linux: `~/.local/share/SeamCraft`). You can pause and
+   resume it. Prefer the Terminal? `scripts/setup-local-wan.sh` does the same.
+3. Load **Clip A** and **Clip B** on the left and set the out-point / in-point.
+4. Type your idea in **Creative Direction** (or press **Auto** for suggestions) and pick one.
+5. Press **Generate bridge**. Wan runs fully offline on your Mac (a few minutes per bridge); the
+   real clips are blended in at both ends, so motion never stops.
+6. Check the loop preview, then **Export**.
 
-```
-scripts/setup-local-wan.sh
-```
+From the command line, once installed: `seamcraft generate --a A.mp4 --b B.mp4 --provider local-wan --idea "..."`
+(Wan is also picked automatically when it's installed and no other generator is set.)
 
-It installs into `~/Library/Application Support/SeamCraft` (Linux: `~/.local/share/SeamCraft`), where
-SeamCraft finds it with no Settings; downloads resume if interrupted. From then on SeamCraft uses
-Wan by default. Each bridge: SeamCraft writes a job recipe (two real boundary frames, the Director's
-prompt, a 4n+1 frame count spanning the bridge's real duration), runs the engine with no network,
-speed-ramps and polishes the result, and blends the real clips back in at both ends. The engine
-exits after each bridge, so its memory is released. Older `sd` builds that take flags still work;
-use *Extra engine arguments* in Settings to adjust.
+Under the hood each bridge gets a job recipe (two real boundary frames, the Director's prompt, a 4n+1
+frame count spanning the bridge's real duration); the engine exits afterwards so its memory is
+released. Older `sd` builds that take flags still work (Settings → Local Wan → Extra engine arguments).
 
 ## Smooth by design
 
