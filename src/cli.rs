@@ -66,6 +66,18 @@ pub enum Cmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Install the local Wan engine (stable-diffusion.cpp) and/or its models, or show what's there.
+    SetupWan {
+        /// Only the engine (about 60 MB).
+        #[arg(long)]
+        engine_only: bool,
+        /// Only the models (about 19 GB).
+        #[arg(long)]
+        models_only: bool,
+        /// Just report what's installed.
+        #[arg(long)]
+        status: bool,
+    },
     /// Make two synthetic test clips and a bridge between them (a self-test).
     Demo {
         /// Folder to write into.
@@ -216,6 +228,30 @@ pub fn run(cmd: Cmd) -> Result<(), String> {
             for f in files {
                 println!("  wrote {}", f.display());
             }
+            Ok(())
+        }
+        Cmd::SetupWan { engine_only, models_only, status } => {
+            let st = sc_ai::wan_setup::status(&cfg.local_wan);
+            let show = |st: &sc_ai::wan_setup::WanStatus| {
+                println!("Install folder: {}", LocalWan::install_dir().display());
+                match &st.engine {
+                    Some(e) => println!("  engine: {}", e.display()),
+                    None => println!("  engine: not installed"),
+                }
+                if st.missing_models.is_empty() {
+                    println!("  models: all four present");
+                } else {
+                    println!("  models missing: {} ({:.1} GB to download)", st.missing_models.join(", "), st.bytes_to_download as f64 / 1e9);
+                }
+            };
+            if status {
+                show(&st);
+                return Ok(());
+            }
+            let cancel = AtomicBool::new(false);
+            sc_ai::wan_setup::install_parts(&cfg.local_wan, !models_only, !engine_only, &print_progress, &cancel)?;
+            eprintln!();
+            show(&sc_ai::wan_setup::status(&cfg.local_wan));
             Ok(())
         }
         Cmd::Demo { folder } => {

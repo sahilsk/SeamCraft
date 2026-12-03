@@ -117,16 +117,21 @@ fn unzip(zip: &Path, into: &Path) -> Result<(), String> {
 
 /// Install whatever is missing. Returns the install folder.
 pub fn install(cfg: &LocalWan, progress: ProgressFn, cancel: &AtomicBool) -> Result<PathBuf, String> {
+    install_parts(cfg, true, true, progress, cancel)
+}
+
+/// Install the engine and/or the models (only what's missing).
+pub fn install_parts(cfg: &LocalWan, want_engine: bool, want_models: bool, progress: ProgressFn, cancel: &AtomicBool) -> Result<PathBuf, String> {
     let root = LocalWan::install_dir();
     let engine_dir = root.join("engine");
     let models = root.join("models");
     std::fs::create_dir_all(&engine_dir).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&models).map_err(|e| e.to_string())?;
     let st = status(cfg);
-    let total = st.bytes_to_download.max(1);
+    let total = if want_models { st.bytes_to_download } else { 60_000_000 }.max(1);
     let mut base = 0u64;
     let gb = |b: u64| b as f64 / 1e9;
-    if st.engine.is_none() {
+    if st.engine.is_none() && want_engine {
         progress(0.0, "Finding the prebuilt Wan engine (stable-diffusion.cpp)");
         let url = engine_url()?;
         let zip = engine_dir.join("sd-engine.zip");
@@ -147,7 +152,7 @@ pub fn install(cfg: &LocalWan, progress: ProgressFn, cancel: &AtomicBool) -> Res
     let r = cfg.resolved();
     let set = [&r.diffusion_model, &r.text_encoder, &r.clip_vision, &r.vae];
     for (d, path) in WAN_DOWNLOADS.iter().zip(set) {
-        if !path.is_empty() && Path::new(path).is_file() {
+        if !want_models || (!path.is_empty() && Path::new(path).is_file()) {
             continue;
         }
         let dest = models.join(d.file);
@@ -159,6 +164,6 @@ pub fn install(cfg: &LocalWan, progress: ProgressFn, cancel: &AtomicBool) -> Res
         })?;
         base += remaining;
     }
-    progress(1.0, "Wan is installed");
+    progress(1.0, if want_models { "Wan is installed" } else { "Engine installed" });
     Ok(root)
 }

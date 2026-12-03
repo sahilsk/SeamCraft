@@ -75,7 +75,8 @@ Keys can also come from `SEAMCRAFT_<NAME>_KEY` (e.g. `SEAMCRAFT_KLING_KEY=ACCESS
 2. Press **Install Wan** (one time). It downloads the prebuilt stable-diffusion.cpp engine and about
    19 GB of models (Wan 2.1 FLF2V 14B Q4_K_M, UMT5-XXL Q8_0, CLIP-vision-H, Wan VAE) into
    `~/Library/Application Support/SeamCraft` (Linux: `~/.local/share/SeamCraft`). You can pause and
-   resume it. Prefer the Terminal? `scripts/setup-local-wan.sh` does the same.
+   resume it. Prefer the Terminal? `seamcraft setup-wan` does the same (`--engine-only` for just the
+   stable-diffusion.cpp engine, `--models-only`, `--status`); `scripts/setup-local-wan.sh` works too.
 3. Load **Clip A** and **Clip B** on the left and set the out-point / in-point.
 4. Type your idea in **Creative Direction** (or press **Auto** for suggestions) and pick one.
 5. Press **Generate bridge**. Wan runs fully offline on your Mac (a few minutes per bridge); the
