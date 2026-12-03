@@ -1,0 +1,9 @@
+[package]
+name = "sc-analyze"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+sc-core = { path = "../sc-core" }
+image.workspace = true
+serde.workspace = true

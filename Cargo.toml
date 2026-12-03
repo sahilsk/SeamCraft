@@ -1,0 +1,43 @@
+[workspace]
+members = ["crates/sc-core", "crates/sc-media", "crates/sc-analyze", "crates/sc-polish", "crates/sc-ai"]
+resolver = "2"
+
+[workspace.dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+ureq = { version = "2", features = ["json"] }
+
+# The SeamCraft app itself: one `seamcraft` program with the window (default) and the CLI.
+[package]
+name = "seamcraft"
+version = "0.1.0"
+edition = "2021"
+description = "SeamCraft: cinematic AI bridge clips for seamless cuts"
+
+[[bin]]
+name = "seamcraft"
+path = "src/main.rs"
+
+[dependencies]
+sc-core = { path = "crates/sc-core" }
+sc-media = { path = "crates/sc-media" }
+sc-analyze = { path = "crates/sc-analyze" }
+sc-polish = { path = "crates/sc-polish" }
+sc-ai = { path = "crates/sc-ai" }
+eframe = "0.31"
+egui = "0.31"
+winit = "0.30"
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rfd = "0.15"
+clap = { version = "4", features = ["derive"] }
+
+# Frame rendering is pixel-heavy: keep debug builds fast enough to use.
+[profile.dev]
+opt-level = 2
+
+[profile.dev.package."*"]
+opt-level = 2

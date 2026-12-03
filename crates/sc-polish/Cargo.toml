@@ -1,0 +1,9 @@
+[package]
+name = "sc-polish"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+sc-core = { path = "../sc-core" }
+sc-analyze = { path = "../sc-analyze" }
+image.workspace = true

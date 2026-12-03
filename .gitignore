@@ -1,0 +1,49 @@
+# Build output
+/target/
+**/target/
+
+# Local test output, screenshots and demo renders
+/shots/
+/checks/
+seamcraft-demo/
+*.rgba
+
+# Media and binaries: never commit videos, audio, renders or model weights
+*.mov
+*.mp4
+*.m4v
+*.mkv
+*.mxf
+*.avi
+*.webm
+*.wav
+*.aac
+*.mp3
+*.gguf
+*.safetensors
+*.bin
+*.dylib
+*.so
+*.dll
+*.exe
+
+# Images: only the app's own artwork and the README pictures are kept
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+!/assets/*.png
+!/docs/*.png
+
+# Secrets and local settings (keys live in the OS keychain; never commit them)
+keys.toml
+.env
+.env.*
+
+# Editors and OS clutter
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~
